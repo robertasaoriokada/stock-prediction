@@ -16,7 +16,7 @@ STOCKS = {
     "petro": "PETR4.SA",
     "itub": "ITUB4.SA",
 }
- 
+
 # Séries do BCB (SGS)
 SERIES_BCB = {
     "selic_daily": 11,
