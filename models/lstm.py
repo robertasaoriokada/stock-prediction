@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import keras
 import keras_tuner as kt
-from sklearn.preprocessing import MinMaxScaler
+from sklearn.preprocessing import MinMaxScaler, StandardScaler
 
 from utils.metrics import evaluate  # ajuste para o nome real do seu módulo
 
@@ -136,6 +136,9 @@ def run_lstm(
         "predictions": preds,
         "real": y_real,
         "ontem": ontem,
+        "X_train": X_train,
+        "X_test": X_test,
+        "features": feature_cols,
         **resultado,
     }
 
@@ -250,7 +253,10 @@ def run_lstm_30(
     datas_futuras = pd.bdate_range(datas.iloc[-1] + pd.Timedelta(days=1), periods=horizon)
     futuro = pd.DataFrame({"previsao": prever(n_all), "real": np.nan}, index=datas_futuras)
 
-    return {"backtest": backtest, "metricas": metricas, "futuro": futuro, "model": model}
+    origens_x = range(n_train, n_all - horizon + 1)     # todas as origens do teste
+    X_test = np.stack([x_all[s - janela:s] for s in origens_x]).astype("float32")
+    return {"backtest": backtest, "metricas": metricas, "futuro": futuro, "model": model,
+            "stock": stock_name, "X_train": X_train, "X_test": X_test, "features": feature_cols}
 
 
 def plot_previsao(res, train_dataset, test_dataset, stock_name, target="close",
@@ -306,3 +312,49 @@ def plot_previsao(res, train_dataset, test_dataset, stock_name, target="close",
         fig.savefig(save_path, dpi=300, bbox_inches="tight")
     plt.show()
     return fig
+
+def plot_corte_30(res_1step, res30, train_dataset, test_dataset, stock_name,
+                  target="close", outros=None, zoom=60, save_path=None):
+    """
+    One-step e trajetória de 30 dias no MESMO corte (último dia do treino).
+    res_1step: retorno do run_lstm | res30: retorno do run_lstm_30
+    outros: {"ARIMA": res_arima30, "XGBoost": res_xgb30} (opcional)
+    """
+    full = pd.concat([train_dataset, test_dataset])
+    datas = pd.to_datetime(full["date"]).reset_index(drop=True)
+    precos = full[f"{stock_name}_{target}"].astype(float).reset_index(drop=True)
+    n_train = len(train_dataset)
+    corte = datas.iloc[n_train - 1]
+    ultimo = precos.iloc[n_train - 1]
+
+    df = res30["backtest"][min(res30["backtest"], key=lambda d: abs(d - corte))]
+    n = len(df)
+    one = res_1step["predictions"].iloc[:n].values      # one-step nos mesmos n dias do teste
+
+    fig, ax = plt.subplots(figsize=(14, 6), dpi=150)
+    ax.plot(datas.iloc[n_train - zoom:n_train], precos.iloc[n_train - zoom:n_train],
+            color="#1f77b4", lw=1.8, label="Histórico (treino)")
+    ax.plot([corte, *df.index], [ultimo, *df["real"]], color="#2ca02c", lw=2, label="Real")
+    ax.plot(df.index, one, color="#9467bd", lw=1.5, label="LSTM one-step")
+    ax.plot([corte, *df.index], [ultimo, *df["previsao"]], color="#ff7f0e", ls="--", lw=2,
+            label=f"LSTM {n} dias")
+    for nome, r in (outros or {}).items():
+        d = r["backtest"][min(r["backtest"], key=lambda k: abs(k - corte))]
+        ax.plot([corte, *d.index], [ultimo, *d["previsao"]], ls="--", lw=1.3, label=f"{nome} {n} dias")
+    ax.axhline(ultimo, color="#7f7f7f", ls=":", label="Naïve (último fechamento)")
+    ax.axvline(corte, color="k", ls=":", alpha=0.5)
+
+    rm = lambda p: np.sqrt(((df["real"].values - np.asarray(p)) ** 2).mean())
+    ax.set_title(f"{stock_name.upper()} — corte em {corte:%d/%m/%Y} | RMSE: one-step {rm(one):.2f}, "
+                 f"{n} dias {rm(df['previsao']):.2f}, Naïve {rm(np.full(n, ultimo)):.2f}",
+                 fontsize=13, fontweight="bold")
+    ax.set_xlabel("Data"); ax.set_ylabel("Preço de Fechamento (R$)")
+    ax.legend(loc="upper left"); ax.grid(True, ls=":", alpha=0.6)
+    plt.setp(ax.get_xticklabels(), rotation=30)
+    fig.tight_layout()
+    if save_path:
+        fig.savefig(save_path, dpi=300, bbox_inches="tight")
+    plt.show()
+    return fig
+
+
